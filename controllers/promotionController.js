@@ -4,6 +4,8 @@ const PromotionLocation = require("../models/PromotionLocation");
 const Template = require("../models/Template");
 const { Op } = require("sequelize");
 const { calculatePrice } = require("../utils/calculatePrice");
+const { expandCategoryFilter } = require("../utils/categoryUtils");
+const { ONLINE_BUSINESS_TYPE, ONLINE_ADDRESS_PATTERN } = require("../utils/businessUtils");
 const {
   getPromotionLocationAttributes,
 } = require("../utils/promotionLocationUtils");
@@ -152,6 +154,8 @@ const getPromotions = async (req, res) => {
       }
     }
 
+    categoryFilter = expandCategoryFilter(categoryFilter);
+
     let categoryCondition = {};
     if (categoryFilter.length) {
       const matchingBusinesses = await Business.findAll({
@@ -193,6 +197,28 @@ const getPromotions = async (req, res) => {
       ...categoryCondition,
     };
 
+    // ?online=true — deals from online businesses, wherever the shopper is.
+    if (String(req.query.online || "").toLowerCase() === "true") {
+      const onlineBusinesses = await Business.findAll({
+        attributes: ["id"],
+        where: {
+          [Op.or]: [
+            { businessType: ONLINE_BUSINESS_TYPE },
+            { businessAddress: { [Op.iRegexp]: ONLINE_ADDRESS_PATTERN } },
+          ],
+        },
+        raw: true,
+      });
+      whereCondition.businessId = {
+        [Op.in]: onlineBusinesses.map((b) => b.id),
+      };
+      // Both filters may constrain businessId; keep them as separate clauses.
+      if (categoryFilter.length) {
+        delete whereCondition[Op.or];
+        whereCondition[Op.and] = [categoryCondition];
+      }
+    }
+
     const locationWhere = [];
     if (normalizedCountryCode) {
       locationWhere.push({ country_code: normalizedCountryCode });
@@ -227,7 +253,7 @@ const getPromotions = async (req, res) => {
         {
           model: Business,
           as: "business",
-          attributes: ["name", "categories", "businessAddress"],
+          attributes: ["name", "categories", "businessAddress", "businessType", "logoUrl"],
           required: false,
         },
         locationsInclude,
@@ -266,7 +292,7 @@ const getPromotionById = async (req, res) => {
         {
           model: Business,
           as: "business",
-          attributes: ["name", "category", "phone"],
+          attributes: ["name", "categories", "phone", "businessAddress", "businessType", "logoUrl"],
         },
         {
           model: PromotionLocation,
@@ -277,13 +303,11 @@ const getPromotionById = async (req, res) => {
       ],
     });
 
-    if (!promotion) {
+    // Same rule as the public list: drafts awaiting approval, paused and expired
+    // promotions are not public.
+    if (!promotion || promotion.status !== "active") {
       return res.status(404).json({ message: "Promotion not found" });
     }
-
-    // Increment views
-    promotion.views += 1;
-    await promotion.save();
 
     res.json(normalizePromotionForFrontend(promotion));
   } catch (error) {
@@ -344,10 +368,9 @@ const getTemplates = async (req, res) => {
   }
 };
 
-// @desc    Increment promotion clicks
-// @route   POST /api/promotions/:id/click
-// @access  Public
-const incrementClick = async (req, res) => {
+// Engagement is reported by the shopper's browser, so server-side page renders and
+// crawlers that only read a promotion do not inflate the numbers.
+const countEngagement = (column, message) => async (req, res) => {
   try {
     const promotion = await Promotion.findByPk(req.params.id);
 
@@ -355,19 +378,29 @@ const incrementClick = async (req, res) => {
       return res.status(404).json({ message: "Promotion not found" });
     }
 
-    promotion.clicks += 1;
-    await promotion.save();
+    await promotion.increment(column);
 
-    res.json({ message: "Click recorded" });
+    res.json({ message });
   } catch (error) {
     res.status(500).json({ message: error.message });
   }
 };
+
+// @desc    Increment promotion views
+// @route   POST /api/promotions/:id/view
+// @access  Public
+const incrementView = countEngagement("views", "View recorded");
+
+// @desc    Increment promotion clicks
+// @route   POST /api/promotions/:id/click
+// @access  Public
+const incrementClick = countEngagement("clicks", "Click recorded");
 
 module.exports = {
   getPromotions,
   getPromotionById,
   calculatePromotionPrice,
   getTemplates,
+  incrementView,
   incrementClick,
 };

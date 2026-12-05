@@ -16,6 +16,7 @@ const supportRoutes = require("./supportRoutes");
 const businessTaggingRoutes = require("./businessTaggingRoutes");
 const photoRoutes = require("./photoRoutes");
 const businessDirectoryRoutes = require("./businessDirectoryRoutes");
+const dealAlertRoutes = require("./dealAlertRoutes");
 
 // Import models
 const Business = require("../models/Business");
@@ -193,6 +194,7 @@ const setupRoutes = (app) => {
   app.use("/api/business-tagging", businessTaggingRoutes);
   app.use("/api/photos", photoRoutes);
   app.use("/api/business-directory", businessDirectoryRoutes);
+  app.use("/api", dealAlertRoutes);
   app.get("/api/locationtest", async (req, res) => {
     try {
       const ip =

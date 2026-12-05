@@ -2,6 +2,7 @@ const BusinessTagging = require("../models/BusinessTagging");
 const User = require("../models/User");
 const Business = require("../models/Business");
 const { sequelize } = require("../config/db");
+const { notifyIfReadyForOutreach } = require("../services/recommendationService");
 
 const resolveTagger = (req) => {
   if (req.authType === "business" && req.business?.id) {
@@ -207,6 +208,8 @@ const createBusinessTagging = async (req, res) => {
       targetAddress: normalizedAddress,
       ...detailsPayload,
     });
+
+    await notifyIfReadyForOutreach(normalizedPlaceId);
 
     return res.status(201).json({
       success: true,

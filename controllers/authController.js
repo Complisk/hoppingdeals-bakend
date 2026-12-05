@@ -6,6 +6,8 @@ const Business = require("../models/Business");
 const { sequelize } = require("../config/db");
 const { generateToken } = require("../middleware/authMiddleware");
 const Role = require("../models/Role");
+const { normalizeCategoryList } = require("../utils/categoryUtils");
+const { ONLINE_BUSINESS_TYPE } = require("../utils/businessUtils");
 const {
   sendPasswordResetEmail,
   sendBusinessRegistrationEmails,
@@ -328,8 +330,10 @@ const registerBusiness = async (req, res) => {
       lat,
       lng,
       timezone,
+      businessType,
     } = req.body;
     const normalizedEmail = normalizeEmail(email);
+    const isOnline = businessType === ONLINE_BUSINESS_TYPE;
 
     console.log(
       `[REGISTER BUSINESS] Request - Name: ${name}, Categories: ${JSON.stringify(
@@ -343,7 +347,8 @@ const registerBusiness = async (req, res) => {
       });
     }
 
-    const parsedCoords = parseLatLng({ lat, lng });
+    // Online-only businesses are never pinned on the map.
+    const parsedCoords = parseLatLng(isOnline ? {} : { lat, lng });
 
     const business = await runDbOperation(
       () =>
@@ -364,7 +369,8 @@ const registerBusiness = async (req, res) => {
               email: normalizedEmail,
               password,
               phone: phone || null,
-              categories,
+              categories: normalizeCategoryList(categories),
+              ...(isOnline ? { businessType: ONLINE_BUSINESS_TYPE } : {}),
               personName: personName || null,
               businessAddress: businessAddress || null,
               placeId: placeId || null,

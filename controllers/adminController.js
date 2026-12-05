@@ -1,4 +1,5 @@
 const User = require("../models/User");
+const { normalizeCategoryList } = require("../utils/categoryUtils");
 const Business = require("../models/Business");
 const BusinessSubscription = require("../models/BusinessSubscription");
 const Role = require("../models/Role");
@@ -1269,6 +1270,15 @@ const updatePromotion = async (req, res) => {
       responseScheduleTimezone = schedulePayload.scheduleTimezone;
     }
 
+    if (
+      schedulePayload &&
+      schedulePayload.stopDate < schedulePayload.runDate
+    ) {
+      return res
+        .status(400)
+        .json({ message: "The end date must be on or after the start date." });
+    }
+
     if (templateId !== undefined) {
       promotion.templateId = normalizedTemplateId;
     }
@@ -1316,7 +1326,7 @@ const updatePromotion = async (req, res) => {
       );
     }
     if (hasField("categories")) {
-      promotion.categories = Array.isArray(categories) ? categories : [];
+      promotion.categories = normalizeCategoryList(categories);
     }
     if (hasField("metadata") && metadata && typeof metadata === "object") {
       promotion.metadata = metadata;
@@ -1401,13 +1411,19 @@ const createPromotionForBusiness = async (req, res) => {
         ? stopTime.trim()
         : "23:59:59";
 
+    if (normalizedStopDate < normalizedRunDate) {
+      return res
+        .status(400)
+        .json({ message: "The end date must be on or after the start date." });
+    }
+
     const promotion = await Promotion.create({
       businessId: null,
       templateId: normalizedTemplateId,
       imageUrl,
       text: Array.isArray(text) ? text : text ? [text] : [],
       backgroundColor: backgroundColor || "",
-      categories: categories.length ? categories : [],
+      categories: normalizeCategoryList(categories),
       cities,
       states,
       timezones,

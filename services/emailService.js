@@ -147,6 +147,7 @@ const sendEmail = async ({
     skipped: false,
     provider: "resend",
     id: response?.data?.id || response?.id || null,
+    error: response?.error?.message || null,
   };
 };
 
@@ -378,7 +379,91 @@ const sendSupportAdminNotification = async (supportMessage) => {
   });
 };
 
+const frontendUrl = () =>
+  String(process.env.FRONTEND_URL || "https://www.hoppingdeals.world").replace(/[/]+$/, "");
+
+// Tells the team that a recommended business has enough support to be contacted.
+const sendRecommendationReadyEmail = async ({ name, address, recommenders, threshold }) => {
+  const recipients = resolveSupportAdminRecipients();
+  if (!recipients.length) {
+    return { skipped: true, reason: "No admin email configured" };
+  }
+
+  const label = name || "A recommended business";
+  const link = `${frontendUrl()}/admin/business-tagging`;
+  const text = [
+    `${label} now has ${recommenders} recommendations (threshold ${threshold}).`,
+    address ? `Address: ${address}` : null,
+    `Review and contact it: ${link}`,
+  ]
+    .filter(Boolean)
+    .join("\n");
+
+  const html = wrapEmailTemplate({
+    title: "A business is ready to be contacted",
+    preheader: `${label} reached ${recommenders} recommendations.`,
+    bodyHtml: `
+      <h1 style="margin:0 0 10px 0;font-size:20px;line-height:1.35;color:#111827;">A business is ready to be contacted</h1>
+      <p style="margin:0 0 10px 0;font-size:14px;line-height:1.6;color:#374151;"><strong>${escapeHtml(label)}</strong> now has ${Number(recommenders)} recommendations.</p>
+      ${address ? `<p style="margin:0 0 14px 0;font-size:13px;line-height:1.6;color:#374151;">${escapeHtml(address)}</p>` : ""}
+      <p style="margin:0;font-size:14px;line-height:1.6;"><a href="${escapeHtml(link)}" style="color:#6d28d9;">Open Business Recommendations</a></p>
+    `,
+  });
+
+  return sendEmail({
+    from: resolveFrom(),
+    to: recipients,
+    subject: `Ready for outreach: ${label}`,
+    text,
+    html,
+    replyTo: resolveReplyTo(),
+  });
+};
+
+const sendDealAlertEmail = async ({ to, name, city, deals, unsubscribeUrl }) => {
+  const greeting = name ? `Hi ${name},` : "Hi,";
+  const count = deals.length === 1 ? "a new deal" : `${deals.length} new deals`;
+  const text = [
+    greeting,
+    "",
+    `There ${deals.length === 1 ? "is" : "are"} ${count} in ${city}:`,
+    ...deals.map((deal) => `- ${deal.businessName}: ${deal.url}`),
+    "",
+    `Stop these emails: ${unsubscribeUrl}`,
+  ].join("\n");
+
+  const html = wrapEmailTemplate({
+    title: `New deals in ${city}`,
+    preheader: `There ${deals.length === 1 ? "is" : "are"} ${count} in ${city}.`,
+    bodyHtml: `
+      <h1 style="margin:0 0 10px 0;font-size:20px;line-height:1.35;color:#111827;">New deals in ${escapeHtml(city)}</h1>
+      <p style="margin:0 0 12px 0;font-size:14px;line-height:1.6;color:#374151;">${escapeHtml(greeting)}</p>
+      <ul style="margin:0 0 16px 0;padding-left:18px;">
+        ${deals
+          .map(
+            (deal) =>
+              `<li style="margin:0 0 8px 0;font-size:14px;line-height:1.6;color:#111827;">${escapeHtml(deal.businessName)}: <a href="${escapeHtml(deal.url)}" style="color:#6d28d9;">View deal</a></li>`,
+          )
+          .join("")}
+      </ul>
+      <p style="margin:0;font-size:12px;line-height:1.6;color:#6b7280;">You asked for deal alerts for ${escapeHtml(city)}. <a href="${escapeHtml(unsubscribeUrl)}" style="color:#6b7280;">Stop these emails</a>.</p>
+    `,
+    footerNote: "You are receiving this because deal alerts are turned on in your Hopping deals profile.",
+  });
+
+  return sendEmail({
+    from: resolveFrom(),
+    to,
+    subject: `${deals.length === 1 ? "A new deal" : "New deals"} in ${city}`,
+    text,
+    html,
+    replyTo: resolveReplyTo(),
+  });
+};
+
 module.exports = {
+  sendRecommendationReadyEmail,
+  sendDealAlertEmail,
   sendSupportAutoReply,
   sendSupportAdminNotification,
   sendPasswordResetEmail,
