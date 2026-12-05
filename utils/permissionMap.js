@@ -7,7 +7,7 @@ module.exports = {
 
   support_messages: ["view", "export"],
 
-  business_tagging: ["view"],
+  business_tagging: ["view", "update"],
 
   businesses: [
     "view",

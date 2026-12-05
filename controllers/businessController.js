@@ -1,4 +1,8 @@
 const Promotion = require("../models/Promotion");
+const {
+  normalizeCategoryList,
+  expandCategoryFilter,
+} = require("../utils/categoryUtils");
 const Business = require("../models/Business");
 const PromotionLocation = require("../models/PromotionLocation");
 const BusinessPromotionTemplate = require("../models/BusinessPromotionTemplate");
@@ -8,6 +12,11 @@ const { sequelize } = require("../config/db");
 const {
   getValidActiveSubscription,
 } = require("../utils/businessSubscriptionUtils");
+const SubscriptionTemplate = require("../models/SubscriptionTemplate");
+const {
+  getDurationDays,
+  ensureCampaignWindow,
+} = require("../utils/campaignWindowUtils");
 const {
   syncPromotionLocations,
   getPromotionLocationAttributes,
@@ -23,7 +32,10 @@ const {
   reschedulePromotionJobs,
   cancelPromotionJobs,
 } = require("../services/promotionScheduler");
-const { isTrustedPromotionImageUrl } = require("./promotionImageController");
+const {
+  isTrustedPromotionImageUrl,
+  isBuiltInDesignUrl,
+} = require("./promotionImageController");
 
 const extractLatLng = (coordinates) => {
   const value = coordinates?.coordinates;
@@ -160,6 +172,16 @@ const normalizeTemplateId = (value) => {
 };
 
 const EXTRA_STATE_PRICE = 500;
+
+// How long one campaign may run under the business's current plan.
+const getPlanDurationDays = async (subscription) => {
+  if (!subscription?.subscriptionTemplateId) return getDurationDays(1);
+  const plan = await SubscriptionTemplate.findByPk(
+    subscription.subscriptionTemplateId,
+    { attributes: ["durationMonths"] },
+  );
+  return getDurationDays(plan?.durationMonths);
+};
 
 const buildApiErrorPayload = (error, fallbackMessage = "Server error") => ({
   message: error?.message || fallbackMessage,
@@ -381,7 +403,11 @@ const createPromotion = async (req, res) => {
           "Missing required fields: imageUrl, runDate, stopDate, runTime, stopTime",
       });
     }
-    if (!isTrustedPromotionImageUrl(resolvedImageUrl) && !resolvedImageUrl.startsWith("data:image/svg+xml")) {
+    if (
+      !isTrustedPromotionImageUrl(resolvedImageUrl) &&
+      !isBuiltInDesignUrl(resolvedImageUrl) &&
+      !resolvedImageUrl.startsWith("data:image/svg+xml")
+    ) {
       return res.status(400).json({ message: "Please use an approved promotion image" });
     }
 
@@ -409,6 +435,11 @@ const createPromotion = async (req, res) => {
     const isScheduleEnabled = subscription
       ? parseBoolean(scheduleEnabled, false)
       : false;
+    ensureCampaignWindow({
+      schedulePayload,
+      durationDays: await getPlanDurationDays(subscription),
+      planEndDate: subscription.endDate,
+    });
     if (isScheduleEnabled) {
       ensureValidScheduleWindow(schedulePayload);
       await ensureNoScheduledOverlap({
@@ -441,10 +472,11 @@ const createPromotion = async (req, res) => {
       imageUrl: resolvedImageUrl,
       text: resolvedText,
       backgroundColor: resolvedBackgroundColor,
-      categories:
+      categories: normalizeCategoryList(
         Array.isArray(categories) && categories.length
           ? categories
           : normalizeArray(business.categories),
+      ),
       cities: safeCities,
       states: safeStates,
       timezones: safeTimezones,
@@ -586,7 +618,9 @@ const getBusinessPromotions = async (req, res) => {
       .trim()
       .toLowerCase();
     if (normalizedSearch) {
-      whereClause.categories = { [Op.overlap]: [normalizedSearch] };
+      whereClause.categories = {
+        [Op.overlap]: expandCategoryFilter([normalizedSearch]),
+      };
     }
 
     const locationAttributes = await getPromotionLocationAttributes();
@@ -734,6 +768,45 @@ const updatePromotion = async (req, res) => {
       ? requestedScheduleEnabled
       : false;
 
+    // Date rules apply when the schedule is changed, so the text or design of an
+    // older promotion can still be edited.
+    const startDateChanged =
+      schedulePayload.runDate !== String(promotion.runDate).slice(0, 10);
+    const windowChanged =
+      startDateChanged ||
+      schedulePayload.stopDate !== String(promotion.stopDate).slice(0, 10) ||
+      schedulePayload.runTime.slice(0, 5) !==
+        String(promotion.runTime).slice(0, 5) ||
+      schedulePayload.stopTime.slice(0, 5) !==
+        String(promotion.stopTime).slice(0, 5);
+    if (windowChanged) {
+      ensureCampaignWindow({
+        schedulePayload,
+        durationDays: await getPlanDurationDays(activeSubscription),
+        planEndDate: activeSubscription?.endDate,
+        checkStartNotPast: startDateChanged,
+      });
+    }
+
+    // Edits may not grow a promotion past what the plan (or the promotion
+    // itself) already covers: extra cities and states are paid for at creation.
+    for (const [type, next, included] of [
+      ["city", cities, activeSubscription?.freeCities],
+      ["state", states, activeSubscription?.freeStates],
+    ]) {
+      if (!Array.isArray(next)) continue;
+      const current = await PromotionLocation.count({
+        where: { promotionId: promotion.id, type },
+      });
+      const limit = Math.max(current, Number(included || 0));
+      if (next.length > limit) {
+        const noun = limit === 1 ? type : type === "city" ? "cities" : "states";
+        return res.status(400).json({
+          message: `This promotion can include up to ${limit} ${noun}.`,
+        });
+      }
+    }
+
     if (isScheduleEnabled) {
       ensureValidScheduleWindow(schedulePayload);
       await ensureNoScheduledOverlap({
@@ -751,6 +824,7 @@ const updatePromotion = async (req, res) => {
       if (
         String(imageUrl) !== String(promotion.imageUrl) &&
         !isTrustedPromotionImageUrl(imageUrl) &&
+        !isBuiltInDesignUrl(imageUrl) &&
         !String(imageUrl).startsWith("data:image/svg+xml")
       ) {
         return res.status(400).json({ message: "Please use an approved promotion image" });
@@ -773,7 +847,9 @@ const updatePromotion = async (req, res) => {
     if (Array.isArray(states)) promotion.states = states;
     if (Array.isArray(cities)) promotion.cities = cities;
     if (Array.isArray(timezones)) promotion.timezones = timezones;
-    if (Array.isArray(categories)) promotion.categories = categories;
+    if (Array.isArray(categories)) {
+      promotion.categories = normalizeCategoryList(categories);
+    }
     if (metadata && typeof metadata === "object") promotion.metadata = metadata;
 
     if (promotion.runDate && promotion.stopDate) {

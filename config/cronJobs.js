@@ -8,6 +8,7 @@ const {
   reschedulePromotionJobs,
   cancelPromotionJobs,
 } = require("../services/promotionScheduler");
+const { runDealAlerts } = require("../services/dealAlertService");
 
 const autoApprovePendingPromotions = cron.schedule("*/10 * * * *", async () => {
   try {
@@ -127,7 +128,20 @@ const expireBusinessSubscriptions = cron.schedule(
   runExpireBusinessSubscriptions,
 );
 
+// Once a day, email shoppers about new deals in their city.
+const sendDealAlerts = cron.schedule("0 15 * * *", async () => {
+  try {
+    const summary = await runDealAlerts();
+    if (summary.sent || summary.failed) {
+      console.log("Deal alerts:", summary);
+    }
+  } catch (error) {
+    console.error("Error in deal alerts cron:", error);
+  }
+});
+
 const startCronJobs = () => {
+  sendDealAlerts.start();
   autoApprovePendingPromotions.start();
   expirePromotions.start();
   expireBusinessSubscriptions.start();
@@ -142,6 +156,7 @@ const startCronJobs = () => {
 };
 
 const stopCronJobs = () => {
+  sendDealAlerts.stop();
   autoApprovePendingPromotions.stop();
   expirePromotions.stop();
   expireBusinessSubscriptions.stop();

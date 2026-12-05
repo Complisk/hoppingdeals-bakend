@@ -23,6 +23,10 @@ const isTrustedPromotionImageUrl = (value) => {
   }
 };
 
+// Ready-made backgrounds shipped with the web app under /promo-templates.
+const isBuiltInDesignUrl = (value) =>
+  /^\/promo-templates\/[a-z0-9-]+\.svg$/.test(String(value || ""));
+
 // POST /api/business/promotion-image
 // Validates decoded image data, normalizes EXIF orientation, then uploads it.
 const uploadPromotionImage = async (req, res) => {
@@ -102,4 +106,8 @@ const uploadPromotionImage = async (req, res) => {
   }
 };
 
-module.exports = { uploadPromotionImage, isTrustedPromotionImageUrl };
+module.exports = {
+  uploadPromotionImage,
+  isTrustedPromotionImageUrl,
+  isBuiltInDesignUrl,
+};

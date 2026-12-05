@@ -5,6 +5,7 @@ const {
   getPromotionById,
   calculatePromotionPrice,
   getTemplates,
+  incrementView,
   incrementClick,
 } = require("../controllers/promotionController");
 
@@ -12,6 +13,7 @@ router.get("/", getPromotions);
 router.get("/templates", getTemplates);
 router.post("/calculate-price", calculatePromotionPrice);
 router.get("/:id", getPromotionById);
+router.post("/:id/view", incrementView);
 router.post("/:id/click", incrementClick);
 router.get("/location", (req, res) => {
   try {

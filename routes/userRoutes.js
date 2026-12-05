@@ -10,6 +10,10 @@ const {
   updateUserProfile,
   searchBusiness,
 } = require("../controllers/userController");
+const {
+  getMyDealAlerts,
+  saveMyDealAlerts,
+} = require("../controllers/dealAlertController");
 const { protect } = require("../middleware/authMiddleware");
 
 // Multer memory storage (used for small profile uploads)
@@ -30,6 +34,8 @@ router.put("/profile", upload.single("avatar"), updateUserProfile);
 router.post("/wishlist", addToWishlist);
 router.get("/wishlist", getWishlist);
 router.get("/search-business", searchBusiness);
+router.get("/deal-alerts", getMyDealAlerts);
+router.put("/deal-alerts", saveMyDealAlerts);
 router.delete("/wishlist/:promotionId", removeFromWishlist);
 
 // GET /api/location

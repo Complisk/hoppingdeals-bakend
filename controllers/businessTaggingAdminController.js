@@ -1,4 +1,8 @@
 const { sequelize } = require("../config/db");
+const {
+  OUTREACH_STATUSES,
+  getRecommendationThreshold,
+} = require("../utils/recommendationUtils");
 
 const parsePageParams = (req, defaults = {}) => {
   const page = Math.max(parseInt(req.query.page, 10) || defaults.page || 1, 1);
@@ -234,6 +238,43 @@ LIMIT :limit OFFSET :offset;
   }
 };
 
+// One row per recommended place with its recommendation counts and follow-up state.
+const outreachCte = (whereSql) => `
+WITH filtered AS (
+  SELECT *
+  FROM "BusinessTaggings"
+  ${whereSql}
+),
+aggregated AS (
+  SELECT
+    "targetPlaceId",
+    COUNT(*)::int AS "totalTags",
+    COUNT(DISTINCT "taggerUserId")::int AS "taggedByUsers",
+    COUNT(DISTINCT "taggerBusinessId")::int AS "taggedByBusinesses",
+    MAX("createdAt") AS "lastTaggedAt"
+  FROM filtered
+  GROUP BY "targetPlaceId"
+),
+tracked AS (
+  SELECT
+    a.*,
+    CASE
+      WHEN EXISTS (SELECT 1 FROM "Businesses" b WHERE b."placeId" = a."targetPlaceId") THEN 'joined'
+      ELSE COALESCE(o."status", 'new')
+    END AS "outreachStatus",
+    o."notes" AS "outreachNotes",
+    o."contactedAt"
+  FROM aggregated a
+  LEFT JOIN "BusinessOutreach" o ON o."targetPlaceId" = a."targetPlaceId"
+),
+ranked AS (
+  SELECT
+    t.*,
+    (t."outreachStatus" = 'new' AND t."taggedByUsers" + t."taggedByBusinesses" >= :threshold) AS "readyForOutreach"
+  FROM tracked t
+)
+`;
+
 // @desc    List tagged businesses grouped with user/business tagger counts
 // @route   GET /api/admin/business-tagging/businesses
 // @access  Private (Admin)
@@ -257,11 +298,29 @@ const listTaggedBusinessesForAdmin = async (req, res) => {
 
     const whereSql = whereParts.length ? `WHERE ${whereParts.join(" AND ")}` : "";
 
+    const status = req.query.status ? String(req.query.status).trim() : "";
+    const statusFilters = ["ready", ...OUTREACH_STATUSES];
+    if (status && !statusFilters.includes(status)) {
+      return res.status(400).json({
+        success: false,
+        message: `status must be one of: ${statusFilters.join(", ")}`,
+      });
+    }
+    const threshold = getRecommendationThreshold();
+    replacements.threshold = threshold;
+    let statusSql = "";
+    if (status === "ready") {
+      statusSql = 'WHERE r."readyForOutreach"';
+    } else if (status) {
+      statusSql = 'WHERE r."outreachStatus" = :status';
+      replacements.status = status;
+    }
+
     const [countRow] = await sequelize.query(
-      `
-SELECT COUNT(DISTINCT "targetPlaceId")::int AS "total"
-FROM "BusinessTaggings"
-${whereSql};
+      `${outreachCte(whereSql)}
+SELECT COUNT(*)::int AS "total"
+FROM ranked r
+${statusSql};
 `,
       {
         replacements,
@@ -272,22 +331,7 @@ ${whereSql};
     const totalItems = countRow?.total || 0;
 
     const rows = await sequelize.query(
-      `
-WITH filtered AS (
-  SELECT *
-  FROM "BusinessTaggings"
-  ${whereSql}
-),
-aggregated AS (
-  SELECT
-    "targetPlaceId",
-    COUNT(*)::int AS "totalTags",
-    COUNT(DISTINCT "taggerUserId")::int AS "taggedByUsers",
-    COUNT(DISTINCT "taggerBusinessId")::int AS "taggedByBusinesses",
-    MAX("createdAt") AS "lastTaggedAt"
-  FROM filtered
-  GROUP BY "targetPlaceId"
-),
+      `${outreachCte(whereSql)},
 latest AS (
   SELECT DISTINCT ON (f."targetPlaceId")
     f."targetPlaceId",
@@ -314,6 +358,10 @@ SELECT
   a."taggedByUsers",
   a."taggedByBusinesses",
   a."lastTaggedAt",
+  a."outreachStatus",
+  a."outreachNotes",
+  a."contactedAt",
+  a."readyForOutreach",
   l."targetName",
   l."targetAddress",
   l."targetIconMaskBaseUri",
@@ -328,9 +376,9 @@ SELECT
   l."targetEmail",
   l."targetTypes",
   l."targetReviews"
-FROM aggregated a
+FROM (SELECT r.* FROM ranked r ${statusSql}) a
 LEFT JOIN latest l ON l."targetPlaceId" = a."targetPlaceId"
-ORDER BY a."lastTaggedAt" DESC NULLS LAST
+ORDER BY a."readyForOutreach" DESC, a."lastTaggedAt" DESC NULLS LAST
 LIMIT :limit OFFSET :offset;
 `,
       {
@@ -342,6 +390,7 @@ LIMIT :limit OFFSET :offset;
     return res.status(200).json({
       success: true,
       data: rows,
+      threshold,
       pagination: {
         currentPage: page,
         totalPages: Math.ceil(totalItems / limit),
@@ -351,6 +400,61 @@ LIMIT :limit OFFSET :offset;
     });
   } catch (error) {
     console.error("Admin list tagged businesses error:", error);
+    return res.status(500).json({
+      success: false,
+      message: error.message || "Internal server error",
+    });
+  }
+};
+
+// @desc    Record follow-up on a recommended business
+// @route   PUT /api/admin/business-tagging/outreach
+// @access  Private (Admin)
+const updateBusinessOutreach = async (req, res) => {
+  try {
+    const placeId = req.body?.placeId ? String(req.body.placeId).trim() : "";
+    const status = req.body?.status ? String(req.body.status).trim() : "";
+    const notes =
+      req.body?.notes === undefined || req.body?.notes === null
+        ? null
+        : String(req.body.notes).trim().slice(0, 2000);
+
+    if (!placeId || !OUTREACH_STATUSES.includes(status)) {
+      return res.status(400).json({
+        success: false,
+        message: `placeId and a status (${OUTREACH_STATUSES.join(", ")}) are required`,
+      });
+    }
+
+    const [known] = await sequelize.query(
+      'SELECT 1 AS "found" FROM "BusinessTaggings" WHERE "targetPlaceId" = :placeId LIMIT 1;',
+      { replacements: { placeId }, type: sequelize.Sequelize.QueryTypes.SELECT },
+    );
+    if (!known) {
+      return res.status(404).json({
+        success: false,
+        message: "No recommendations found for this business",
+      });
+    }
+
+    const [rows] = await sequelize.query(
+      `
+INSERT INTO "BusinessOutreach" ("targetPlaceId", "status", "notes", "contactedAt", "updatedByUserId")
+VALUES (:placeId, :status, :notes, CASE WHEN :status = 'contacted' THEN NOW() END, :userId)
+ON CONFLICT ("targetPlaceId") DO UPDATE SET
+  "status" = EXCLUDED."status",
+  "notes" = COALESCE(EXCLUDED."notes", "BusinessOutreach"."notes"),
+  "contactedAt" = COALESCE("BusinessOutreach"."contactedAt", EXCLUDED."contactedAt"),
+  "updatedByUserId" = EXCLUDED."updatedByUserId",
+  "updatedAt" = NOW()
+RETURNING "targetPlaceId", "status" AS "outreachStatus", "notes" AS "outreachNotes", "contactedAt";
+`,
+      { replacements: { placeId, status, notes, userId: req.user?.id || null } },
+    );
+
+    return res.status(200).json({ success: true, data: rows[0] });
+  } catch (error) {
+    console.error("Admin update business outreach error:", error);
     return res.status(500).json({
       success: false,
       message: error.message || "Internal server error",
@@ -485,6 +589,7 @@ ORDER BY bt."createdAt" DESC;
 };
 
 module.exports = {
+  updateBusinessOutreach,
   listBusinessTaggersForAdmin,
   listBusinessTaggingsForAdmin,
   listTaggedBusinessesForAdmin,

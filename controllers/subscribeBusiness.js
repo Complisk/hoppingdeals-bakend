@@ -27,6 +27,9 @@ const createSubscriptionCheckout = async (req, res) => {
     mode: "subscription",
     payment_method_types: ["card"],
     customer: business.stripeCustomerId,
+    // Shows the "Add promotion code" field, for introductory campaign offers
+    // created in the Stripe dashboard.
+    allow_promotion_codes: true,
     line_items: [
       {
         price_data: {
@@ -43,7 +46,7 @@ const createSubscriptionCheckout = async (req, res) => {
       templateId: template.id,
     },
     success_url: `${process.env.FRONTEND_URL}/business/subscription-success`,
-    cancel_url: `${process.env.FRONTEND_URL}/business/subscription-cancel`,
+    cancel_url: `${process.env.FRONTEND_URL}/business/subscription`,
   });
 
   res.json({ url: session.url });

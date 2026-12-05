@@ -1,14 +1,15 @@
 const { Op } = require("sequelize");
 const Business = require("../models/Business");
 const { uploadImageToCloudinary } = require("../utils/cloudinaryUtils");
+const { normalizeCategoryList } = require("../utils/categoryUtils");
+const { ONLINE_BUSINESS_TYPE } = require("../utils/businessUtils");
+
+const BUSINESS_TYPES = ["small", "medium", "large", ONLINE_BUSINESS_TYPE];
+
+const toCategories = (list) => normalizeCategoryList(list).slice(0, 2);
 
 const parseCategories = (value) => {
-  if (Array.isArray(value)) {
-    return value
-      .map((item) => String(item || "").trim().toLowerCase())
-      .filter(Boolean)
-      .slice(0, 2);
-  }
+  if (Array.isArray(value)) return toCategories(value);
 
   if (typeof value === "string") {
     const trimmed = value.trim();
@@ -16,21 +17,12 @@ const parseCategories = (value) => {
 
     try {
       const parsed = JSON.parse(trimmed);
-      if (Array.isArray(parsed)) {
-        return parsed
-          .map((item) => String(item || "").trim().toLowerCase())
-          .filter(Boolean)
-          .slice(0, 2);
-      }
+      if (Array.isArray(parsed)) return toCategories(parsed);
     } catch (_) {
       // ignore parse failure and fallback to comma split
     }
 
-    return trimmed
-      .split(",")
-      .map((item) => item.trim().toLowerCase())
-      .filter(Boolean)
-      .slice(0, 2);
+    return toCategories(trimmed.split(","));
   }
 
   return undefined;
@@ -92,6 +84,7 @@ const updateBusinessProfile = async (req, res) => {
       placeId,
       lat,
       lng,
+      businessType,
     } = req.body || {};
 
     if (email !== undefined) {
@@ -154,6 +147,13 @@ const updateBusinessProfile = async (req, res) => {
     const normalizedCategories = parseCategories(categories);
     if (normalizedCategories !== undefined) {
       business.categories = normalizedCategories;
+    }
+
+    if (businessType !== undefined) {
+      if (!BUSINESS_TYPES.includes(businessType)) {
+        return res.status(400).json({ message: "Invalid business type" });
+      }
+      business.businessType = businessType;
     }
 
     const parsedLat = parseOptionalNumber(lat);
